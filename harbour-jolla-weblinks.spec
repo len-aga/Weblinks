@@ -1,6 +1,6 @@
 Name: harbour-jolla-weblinks
 Version: 0.1.0
-Release: 4
+Release: 5
 Summary: Website shortcuts for Sailfish OS
 License: LicenseRef-Private
 BuildArch: noarch
@@ -10,6 +10,8 @@ Requires: sailfishsilica-qt5
 Requires: sailfish-components-pickers-qt5
 Requires: pyotherside-qml-plugin-python3-qt5
 Requires: python3-base >= 3.9
+Requires: /usr/bin/gio
+Requires: /usr/bin/xdg-open
 
 %description
 Creates Website shortcuts in the Sailfish application grid.

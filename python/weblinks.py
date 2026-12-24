@@ -1,6 +1,9 @@
 """Manage website shortcuts in the Sailfish application grid."""
 from html.parser import HTMLParser
 import os
+import configparser
+import shlex
+import shutil
 from pathlib import Path
 import re
 import sys
@@ -9,13 +12,12 @@ from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-FIREFOX = "/usr/bin/harbour-firefox-native-bridge"
-BROWSERS = {
-    "firefox": ("Firefox mit Bridge", (FIREFOX,)),
-    "sailfox": ("SailFox", ("/usr/bin/harbour-sailfox",)),
-    "sailfish": ("Sailfish Browser", ("/usr/bin/invoker", "--type=browser,silica-qt5", "-A", "--", "/usr/bin/sailfish-browser")),
-    "default": ("Systemstandard", ("/usr/bin/xdg-open",)),
+LEGACY_BROWSERS = {
+    "firefox": "harbour-firefox-sailfish.desktop",
+    "sailfox": "harbour-sailfox.desktop",
+    "sailfish": "sailfish-browser.desktop",
 }
+DEFAULT_BROWSER = "default"
 PREFIX = "harbour-jolla-weblinks-"
 
 
@@ -27,8 +29,44 @@ def data_home():
     return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share")))
 
 
+def installed_browsers():
+    result = {}
+    seen = set()
+    roots = [data_home(), *map(Path, os.environ.get(
+        "XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"))]
+    for root in roots:
+        if not root.is_absolute():
+            continue
+        applications = root / "applications"
+        for path in sorted(applications.rglob("*.desktop")):
+            identifier = "-".join(path.relative_to(applications).parts)
+            if identifier in seen or not re.fullmatch(r"[a-zA-Z0-9_.-]+[.]desktop", identifier):
+                continue
+            seen.add(identifier)
+            desktop = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                desktop.read_string(path.read_text(encoding="utf-8"))
+                entry = desktop["Desktop Entry"]
+                if entry.get("Type") != "Application" or entry.getboolean("Hidden", False):
+                    continue
+                categories = entry.get("Categories", "").split(";")
+                schemes = entry.get("MimeType", "").split(";")
+                if "WebBrowser" not in categories and not {"x-scheme-handler/http", "x-scheme-handler/https"}.intersection(schemes):
+                    continue
+                command = shlex.split(entry.get("Exec", ""))
+                if not command or not shutil.which(entry.get("TryExec") or command[0]):
+                    continue
+                result[identifier] = (entry["Name"], path)
+            except (OSError, UnicodeError, configparser.Error, ValueError, KeyError):
+                continue
+    return result
+
+
 def browsers():
-    return [{"id": key, "name": label} for key, (label, _) in BROWSERS.items()]
+    return [{"id": DEFAULT_BROWSER, "name": "Systemstandard"}] + [
+        {"id": key, "name": label}
+        for key, (label, _) in sorted(installed_browsers().items(), key=lambda row: row[1][0].casefold())
+    ]
 
 
 def shortcuts():
@@ -42,6 +80,8 @@ def shortcuts():
             rows.append({"id": identifier, "name": fields["Name"].replace("\\\\", "\\"),
                          "address": fields["X-Jolla-Weblink"], "icon": fields.get("Icon", DEFAULT_ICON),
                          "browser": fields.get("X-Jolla-Weblink-Browser", "firefox")})
+            row = rows[-1]
+            row["browser"] = LEGACY_BROWSERS.get(row["browser"], row["browser"])
         except (OSError, ValueError, KeyError):
             continue
     return sorted(rows, key=lambda row: row["name"].casefold())
@@ -129,12 +169,10 @@ def create(name, address, identifier="", mode="keep", image="", browser=""):
             return {"error": "Der Weblink wurde nicht gefunden."}
     else:
         identifier = uuid4().hex
-    browser = browser or (previous["browser"] if previous else "firefox")
-    if browser not in BROWSERS:
-        return {"error": "Wähle einen Browser aus."}
-    label, command = BROWSERS[browser]
-    if not os.access(command[0], os.X_OK) or (browser == "sailfish" and not os.access(command[-1], os.X_OK)):
-        return {"error": f"{label} ist nicht verfügbar."}
+    browser = browser or (previous["browser"] if previous else DEFAULT_BROWSER)
+    browser = LEGACY_BROWSERS.get(browser, browser)
+    if browser != DEFAULT_BROWSER and browser not in installed_browsers():
+        return {"error": "Der gewählte Browser ist nicht verfügbar."}
     icon = previous["icon"] if previous and mode == "keep" else DEFAULT_ICON
     new_icon = None
     if mode in ("website", "file"):
@@ -198,10 +236,16 @@ def open_shortcut(identifier):
         raise SystemExit("Webadresse fehlt.")
     try:
         address = web_address(address)
-        _, command = BROWSERS[fields.get("X-Jolla-Weblink-Browser", "firefox")]
-    except (ValueError, KeyError):
-        raise SystemExit("Ungültige Adresse oder Browserauswahl.")
-    os.execv(command[0], [*command, address])
+    except ValueError:
+        raise SystemExit("Ungültige Webadresse.") from None
+    browser = fields.get("X-Jolla-Weblink-Browser", "firefox")
+    browser = LEGACY_BROWSERS.get(browser, browser)
+    if browser == DEFAULT_BROWSER:
+        os.execv("/usr/bin/xdg-open", ["xdg-open", address])
+    selected = installed_browsers().get(browser)
+    if selected is None:
+        raise SystemExit("Der gewählte Browser ist nicht verfügbar.")
+    os.execv("/usr/bin/gio", ["gio", "launch", str(selected[1]), address])
 
 
 if __name__ == "__main__":

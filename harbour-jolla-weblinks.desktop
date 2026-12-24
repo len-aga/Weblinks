@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Weblinks
+Icon=harbour-jolla-weblinks
+Exec=sailfish-qml harbour-jolla-weblinks
+X-Nemo-Application-Type=silica-qt5
+
+[X-Sailjail]
+Sandboxing=Disabled
